@@ -107,4 +107,4 @@ Review `DUPLICATE_TXN` against the original posting. Check `MISSING_ACCOUNT` wit
 
 A renamed copy has the same SHA-256 digest. Rerunning it skips writes and reports the latest matching batch against the current ledger. Use `--force` to record a new attempt. Previously posted IDs still go to quarantine, so the same charge cannot increase revenue twice.
 
-[Riley Lenahan](https://lenahan.systems) | [GitHub](https://github.com/rillenahan1234)
+[Riley Lenahan](https://rillenahan1234.github.io/lenahan-systems/) | [GitHub](https://github.com/rillenahan1234)
