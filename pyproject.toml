@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ops-integrity-pipeline"
+version = "1.0.0"
+description = "Validate billing exports and reconcile account balances in SQLite."
+requires-python = ">=3.11"
+authors = [{name = "Riley Lenahan"}]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[tool.setuptools.package-data]
+ops_pipeline = ["*.sql", "*.csv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

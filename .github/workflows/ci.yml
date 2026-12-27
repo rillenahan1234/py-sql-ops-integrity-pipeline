@@ -1,0 +1,40 @@
+name: Billing integrity checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[test]'
+      - run: pytest -v
+      - name: Import both days and check the quarantine gate
+        run: |
+          status=0
+          python -m ops_pipeline run --db ops.db --input data/sample_feed.csv --report out/audit.md || status=$?
+          test "$status" -eq 2
+          python -m ops_pipeline run --db ops.db --input data/sample_feed_day2.csv --report out/day2.md --max-quarantine-pct 20
+          test -s out/audit.md && test -s out/day2.md
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          first = json.loads(Path("out/audit.json").read_text())
+          second = json.loads(Path("out/day2.json").read_text())
+          assert first["batch"]["quarantined"] == 6
+          assert second["batch"]["accepted"] == 8
+          assert second["daily"][-1]["revenue_outlier"] == 1
+          assert {a["account_id"]: a["gap_cents"] for a in second["accounts"]} == {
+              "AC-100": 0, "AC-200": -500, "AC-300": 0
+          }
+          PY
