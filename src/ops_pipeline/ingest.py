@@ -8,11 +8,13 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 PACKAGE = Path(__file__).parent
 FIELDS = {"transaction_id", "account_id", "posted_on", "amount", "balance_after"}
+_AMOUNT_RE = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
+_OPENING_RE = re.compile(r"[0-9]{1,14}")
+_TXN_ID_RE = re.compile(r"[A-Z0-9][A-Z0-9_-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -27,9 +29,10 @@ class Reject(ValueError):
 
 def cents(value: str, *, balance: bool = False) -> int:
     # Limit magnitude before arithmetic. Reject exponents, signs and rounding.
-    if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value):
+    if not _AMOUNT_RE.fullmatch(value):
         raise Reject("INVALID_BALANCE" if balance else "INVALID_AMOUNT")
-    amount = int(Decimal(value) * 100)
+    whole, sep, frac = value.partition(".")
+    amount = int(whole) * 100 + (int(frac.ljust(2, "0")) if sep else 0)
     if not balance and amount == 0:
         raise Reject("INVALID_AMOUNT")
     return amount
@@ -49,7 +52,7 @@ def load_accounts(db: sqlite3.Connection, roster: Path) -> None:
         if next(rows, None) != ["account_id", "client", "opening_cents"]:
             raise ValueError("expected account_id,client,opening_cents in roster")
         for key, client, opening in rows:
-            if not key.strip() or not client.strip() or not re.fullmatch(r"[0-9]{1,14}", opening):
+            if not key.strip() or not client.strip() or not _OPENING_RE.fullmatch(opening):
                 raise ValueError("invalid account roster entry")
             db.execute(
                 "INSERT INTO accounts VALUES (?, ?, ?)",
@@ -59,35 +62,56 @@ def load_accounts(db: sqlite3.Connection, roster: Path) -> None:
         raise ValueError("empty account roster")
 
 
-def post(db: sqlite3.Connection, run_id: int, number: int, txn: str, row: dict) -> None:
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{0,63}", txn):
+def post(
+    db: sqlite3.Connection,
+    run_id: int,
+    number: int,
+    txn: str,
+    row: dict,
+    valid_accounts: set[str] | None = None,
+) -> None:
+    if not _TXN_ID_RE.fullmatch(txn):
         raise Reject("INVALID_TXN_ID")
-    if db.execute("SELECT 1 FROM transactions WHERE transaction_id = ?", (txn,)).fetchone():
-        raise Reject("DUPLICATE_TXN")
-    account = row["account_id"].upper()
-    if not db.execute("SELECT 1 FROM accounts WHERE account_id = ?", (account,)).fetchone():
-        raise Reject("MISSING_ACCOUNT")
-    posted = row["posted_on"]
     try:
-        parsed = date.fromisoformat(posted)
-    except ValueError:
-        raise Reject("BAD_DATE") from None
-    if parsed.isoformat() != posted:
-        raise Reject("BAD_DATE")
-    db.execute(
-        """INSERT INTO transactions
+        account = row["account_id"].upper()
+        if valid_accounts is not None:
+            if account not in valid_accounts:
+                raise Reject("MISSING_ACCOUNT")
+        elif not db.execute(
+            "SELECT 1 FROM accounts WHERE account_id = ?", (account,)
+        ).fetchone():
+            raise Reject("MISSING_ACCOUNT")
+        posted = row["posted_on"]
+        try:
+            parsed = date.fromisoformat(posted)
+        except ValueError:
+            raise Reject("BAD_DATE") from None
+        if parsed.isoformat() != posted:
+            raise Reject("BAD_DATE")
+        amount_cents = cents(row["amount"])
+        balance_cents = cents(row["balance_after"], balance=True)
+    except Reject:
+        if db.execute(
+            "SELECT 1 FROM transactions WHERE transaction_id = ?", (txn,)
+        ).fetchone():
+            raise Reject("DUPLICATE_TXN") from None
+        raise
+    cursor = db.execute(
+        """INSERT OR IGNORE INTO transactions
            (transaction_id, account_id, posted_on, amount_cents, balance_after_cents,
             run_id, row_number) VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (
             txn,
             account,
             posted,
-            cents(row["amount"]),
-            cents(row["balance_after"], balance=True),
+            amount_cents,
+            balance_cents,
             run_id,
             number,
         ),
     )
+    if cursor.rowcount == 0:
+        raise Reject("DUPLICATE_TXN")
 
 
 def ingest(
@@ -115,6 +139,7 @@ def ingest(
         if prior is not None and not force:
             return Batch(prior, skipped=True)
         load_accounts(db, roster)
+        valid_accounts = {row[0] for row in db.execute("SELECT account_id FROM accounts")}
         run_id = db.execute(
             """INSERT INTO ingest_runs (source_file, sha256, forced, header_json)
                VALUES (?, ?, ?, ?)""",
@@ -129,7 +154,7 @@ def ingest(
                     raise Reject("SCHEMA_DRIFT")
                 row = dict(zip(columns, (value.strip() for value in fields), strict=True))
                 txn = row["transaction_id"].upper()
-                post(db, run_id, number, txn, row)
+                post(db, run_id, number, txn, row, valid_accounts=valid_accounts)
             except Reject as exc:
                 db.execute(
                     """INSERT INTO quarantine_rows
