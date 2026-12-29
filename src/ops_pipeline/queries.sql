@@ -30,13 +30,11 @@ ORDER BY q.row_number;
 WITH running AS (
     SELECT account_id, balance_after_cents,
            SUM(amount_cents) OVER (
-               PARTITION BY account_id ORDER BY posted_on, transaction_id
-               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+               w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
            ) AS charges_cents,
-           ROW_NUMBER() OVER (
-               PARTITION BY account_id ORDER BY posted_on DESC, transaction_id DESC
-           ) AS latest
+           CASE WHEN LEAD(1) OVER w IS NULL THEN 1 ELSE 0 END AS latest
     FROM transactions
+    WINDOW w AS (PARTITION BY account_id ORDER BY posted_on, transaction_id)
 ), checked AS (
     SELECT a.account_id, a.client, a.opening_cents, r.latest,
            a.opening_cents + COALESCE(r.charges_cents, 0) AS expected_cents,
